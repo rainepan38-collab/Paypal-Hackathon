@@ -23,7 +23,7 @@ test('authenticated multi-user chat and Sandbox payments', async t => {
   await once(server,'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
   const realFetch = globalThis.fetch;
-  let extraction, prompt, gate;
+  let extraction, prompt, gate, orderGate;
   let orderNumber=0;
   const orderAmounts=new Map();
   const json=data=>new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
@@ -43,6 +43,7 @@ test('authenticated multi-user chat and Sandbox payments', async t => {
       assert.equal(body.purchase_units[0].amount.currency_code,'USD');
       const id=`order-${++orderNumber}`;
       orderAmounts.set(id,body.purchase_units[0].amount.value);
+      if(orderGate)await orderGate();
       return json({id});
     }
     if(target.endsWith('/capture')){
@@ -57,9 +58,9 @@ test('authenticated multi-user chat and Sandbox payments', async t => {
   function client(){
     return {
       cookie:'',csrf:null,lastCookie:'',
-      async request(path,body,expected=200,extra={}){
+      async request(path,body,expected=200,extra={},method=body===undefined?'GET':'POST'){
         const response=await fetch(base+path,{
-          ...(body!==undefined?{method:'POST',body:JSON.stringify(body)}:{}),redirect:'manual',
+          method,...(body!==undefined?{body:JSON.stringify(body)}:{}),redirect:'manual',
           headers:{'Content-Type':'application/json',...(this.cookie?{Cookie:this.cookie}:{}),...(this.csrf?{'X-CSRF-Token':this.csrf}:{}),...extra}
         });
         const setCookie=response.headers.get('set-cookie');
@@ -215,6 +216,94 @@ test('authenticated multi-user chat and Sandbox payments', async t => {
     assert.equal((await send(headers)).status,200);assert.equal((await send(headers)).status,200);
     assert.equal(queries.byToken(share.token).status,'paid');
     assert.equal(db.prepare("SELECT COUNT(*) n FROM chat_messages WHERE kind='payment_update' AND expense_id=?").get(drafts.Jimmy.id).n,2);
+  });
+  await t.test('custom drafts validate atomically and produce group-scoped payments',async()=>{
+    const jimmy=clients.Jimmy, alex=clients.Alex, sarah=clients.Sarah;
+    const messages='/api/chats/roommates/messages';
+    extraction={intent:'create_expense',description:'Utilities',total_amount:'96',currency:'USD',owed_people:['Alex','Sarah'],notes:''};
+    await jimmy.request(messages,{text:'@SplitMate I paid $96 for utilities with Alex and Sarah.'});
+    const draft=(await jimmy.request(messages)).messages.at(-1).expense;
+    assert.deepEqual(draft.amountsCents,[3200,3200,3200]);
+    const confirm=`/api/expenses/${draft.id}/confirm`;
+    await alex.request(confirm,{amountsCents:[3600,6000,0]},403);
+    for(const amountsCents of [[3600,6000],[3600,5900,0],[3600,6000.5,0],[3600,'6000',0],[3600,6001,-1],null]){
+      await jimmy.request(confirm,{amountsCents},400);
+    }
+    assert.equal(queries.getExpense(draft.id).status,'draft');
+    assert.deepEqual(queries.shares(draft.id),[]);
+    await jimmy.request(confirm,{amountsCents:[3600,6000,0]});
+    await jimmy.request(confirm,{amountsCents:[3200,3200,3200]},409);
+    const [share]=queries.shares(draft.id);
+    assert.equal(queries.shares(draft.id).length,1);
+    assert.equal(share.person,'Alex');
+    assert.equal(share.amount_cents,6000);
+
+    const detail=`/api/expenses/${draft.id}`;
+    assert.deepEqual((await jimmy.request(detail)).expense.amountsCents,[3600,6000,0]);
+    assert.equal((await sarah.request(detail)).expense.shares[0].token,null);
+    assert.deepEqual((await jimmy.request(messages)).settlements.map(row=>[row.expenseId,row.direction,row.amountCents]),[[draft.id,'collect',6000]]);
+    assert.deepEqual((await alex.request(messages)).settlements.map(row=>[row.expenseId,row.direction,row.amountCents]),[[draft.id,'pay',6000]]);
+    assert.deepEqual((await sarah.request(messages)).settlements,[]);
+    assert.ok(!(await alex.request('/api/chats/weekend-crew/messages')).settlements.some(row=>row.expenseId===draft.id));
+    const {orderId}=await alex.request(`/api/pay/${share.token}/order`,{});
+    assert.equal(orderAmounts.get(orderId),'60.00');
+    await alex.request(`/api/pay/${share.token}/capture`,{orderId});
+    assert.deepEqual((await alex.request(messages)).settlements,[]);
+    assert.deepEqual((await jimmy.request(messages)).settlements,[]);
+  });
+  await t.test('organizers can rename and delete splits across chat, settlements and checkout',async()=>{
+    const jimmy=clients.Jimmy, alex=clients.Alex;
+    const messages='/api/chats/roommates/messages';
+    extraction={intent:'create_expense',description:'dinner',total_amount:'40',currency:'USD',owed_people:['Alex'],notes:''};
+    const text='@SplitMate I paid $40 for dinner with Alex.';
+    await jimmy.request(messages,{text});
+    const draft=(await jimmy.request(messages)).messages.at(-1).expense;
+    const path=`/api/expenses/${draft.id}`;
+    await alex.request(path,{title:'Other title'},403,{},'PATCH');
+    await alex.request(path,undefined,403,{},'DELETE');
+    await jimmy.request(path,{title:'   '},400,{},'PATCH');
+    await jimmy.request(path,{title:' Dinner with Alex '},200,{},'PATCH');
+    assert.equal((await alex.request(messages)).messages.at(-1).expense.description,'Dinner with Alex');
+    await jimmy.request(`${path}/confirm`,{});
+    await jimmy.request(path,{title:'Team dinner'},200,{},'PATCH');
+    for(const client of [jimmy,alex]){
+      assert.equal((await client.request(messages)).settlements.find(row=>row.expenseId===draft.id).description,'Team dinner');
+    }
+    const [share]=queries.shares(draft.id);
+    const payment=`/api/pay/${share.token}`;
+    assert.equal((await alex.request(payment)).description,'Team dinner');
+    const {orderId}=await alex.request(`${payment}/order`,{});
+    await jimmy.request(path,undefined,409,{},'DELETE');
+    await alex.request(`${payment}/capture`,{orderId});
+    await jimmy.request(path,undefined,200,{},'DELETE');
+    assert.equal(queries.shares(draft.id)[0].status,'paid');
+    assert.ok((await alex.request(messages)).messages.some(message=>message.kind==='payment_update'));
+    await alex.request(payment,undefined,404);
+
+    await jimmy.request(messages,{text});
+    const second=(await jimmy.request(messages)).messages.at(-1).expense;
+    const secondPath=`/api/expenses/${second.id}`;
+    await jimmy.request(`${secondPath}/confirm`,{});
+    const [secondShare]=queries.shares(second.id);
+    const started=Promise.withResolvers(), release=Promise.withResolvers();
+    orderGate=()=>{started.resolve();return release.promise;};
+    const pending=alex.request(`/api/pay/${secondShare.token}/order`,{},409);
+    try {
+      await started.promise;
+      await jimmy.request(secondPath,undefined,200,{},'DELETE');
+    } finally {
+      release.resolve();
+      orderGate=null;
+    }
+    await pending;
+    for(const client of [jimmy,alex]){
+      const result=await client.request(messages);
+      assert.ok(!result.settlements.some(row=>row.expenseId===second.id));
+      assert.ok(!result.messages.some(message=>message.expense?.id===second.id));
+      assert.ok(result.messages.some(message=>message.text===text));
+    }
+    assert.equal(queries.shares(second.id)[0].paypal_order_id,null);
+    await alex.request(`/api/pay/${secondShare.token}`,undefined,404);
   });
   await t.test('logout invalidates the old session and switching requires the new password',async()=>{
     const c=clients.Jimmy;const stale=client();stale.cookie=c.cookie;stale.csrf=c.csrf;

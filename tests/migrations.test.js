@@ -76,3 +76,19 @@ test('malformed legacy data rolls back the full migration and retains a usable b
   assert.equal(db.prepare('SELECT COUNT(*) n FROM shares').get().n,2);
   assert.equal(readdirSync(join(directory,'backups')).length,1);
 });
+test('version 2 upgrades an existing version 1 database and retains old draft and share data',async t=>{
+  const {db,filename}=legacy(t);
+  await migrateDatabase(db,filename);
+  db.exec('ALTER TABLE expenses DROP COLUMN allocation_cents_json; DELETE FROM schema_migrations WHERE version=2');
+  const previousShares=db.prepare('SELECT * FROM shares').all();
+  const backup=await migrateDatabase(db,filename);
+  const old=new Database(backup,{readonly:true});
+  assert.deepEqual(old.prepare('SELECT version FROM schema_migrations').all(),[{version:1}]);
+  old.close();
+  assert.deepEqual(db.prepare('SELECT version FROM schema_migrations').all(),[{version:1},{version:2}]);
+  const draft=db.prepare('SELECT * FROM expenses WHERE id=?').get('e-alex');
+  assert.equal(draft.status,'draft');
+  assert.equal(draft.total_cents,3200);
+  assert.equal(draft.allocation_cents_json,null);
+  assert.deepEqual(db.prepare('SELECT * FROM shares').all(),previousShares);
+});

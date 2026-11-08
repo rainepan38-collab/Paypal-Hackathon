@@ -9,13 +9,14 @@ import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 test('private account setup validates every password before writing and never echoes credentials',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'splitmate-accounts-'));
-  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  let db;
+  t.after(()=>{db?.close();rmSync(directory,{recursive:true,force:true});});
   const filename=join(directory,'accounts.sqlite');
   const env={...process.env,NODE_ENV:'test',DB_PATH:filename,DOTENV_CONFIG_QUIET:'true',SESSION_TTL_HOURS:'8',SESSION_SECRET:randomBytes(48).toString('hex')};
   const first=randomBytes(5).toString('hex');const second=randomBytes(24).toString('hex');
   const invalid=spawnSync(process.execPath,['scripts/accounts.js','--stdin'],{env,input:JSON.stringify({Jimmy:first,Alex:'short'}),encoding:'utf8'});
   assert.equal(invalid.status,1);
-  const db=new Database(filename);t.after(()=>db.close());
+  db=new Database(filename);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM users WHERE password_hash IS NOT NULL').get().n,0);
   const result=spawnSync(process.execPath,['scripts/accounts.js','--stdin'],{env,input:JSON.stringify({Jimmy:first,Alex:second,Sarah:randomBytes(24).toString('hex')}),encoding:'utf8'});
   assert.equal(result.status,0,result.stderr);
