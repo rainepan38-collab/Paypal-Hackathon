@@ -1,4 +1,4 @@
-const CACHE='splitmate-mobile-auth-v3';
+const CACHE='splitmate-mobile-auth-v5';
 const staticAssets=['/assets/app.css','/assets/app.js','/assets/pay.css','/assets/pay.js','/assets/icon-192.png','/assets/icon-512.png'];
 self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(staticAssets)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('splitmate-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim()));});

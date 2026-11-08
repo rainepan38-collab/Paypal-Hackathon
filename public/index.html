@@ -39,7 +39,7 @@
         <button class="icon-btn mobile-back" id="backBtn" aria-label="Back to chats">‹</button>
         <div class="group-avatar" id="headerAvatar">🍽️</div>
         <div class="group-meta"><h1 id="headerTitle">Weekend crew</h1><p id="headerSub">Jimmy, Alex and Sarah</p></div>
-        <div class="header-actions"><span class="signed-user" title="Current account"><span id="headerUserAvatar" class="signed-user-avatar"></span><span id="headerUserName"></span></span><button class="icon-btn" id="infoBtn" aria-label="How this works" title="How this works">ⓘ</button></div>
+        <div class="header-actions"><span class="signed-user" title="Current account"><span id="headerUserAvatar" class="signed-user-avatar"></span><span id="headerUserName"></span></span><button class="icon-btn settlements-toggle" id="settlementsBtn" aria-label="Pending settlements" title="Pending settlements">＄</button><button class="icon-btn" id="infoBtn" aria-label="How this works" title="How this works">ⓘ</button></div>
       </header>
       <div class="chat-notice" id="chatNotice"><span>🛡</span> Sandbox only. Checkout sends test payments to your PayPal sandbox business account — not directly to friends.</div>
       <div class="messages" id="messages" aria-live="polite"><div class="loading-chat">Loading your conversation…</div></div>
@@ -60,11 +60,43 @@
       <div class="inspector-heading">GROUP MEMBERS <span id="memberCount">3</span></div>
       <div id="groupMembers"></div>
       <div class="inspector-sep"></div>
-      <div class="inspector-heading">EXPENSE SUMMARY</div>
-      <div class="summary-card"><div class="summary-title">Latest confirmed split</div><div id="summaryContent"><p>No expenses yet. Ask SplitMate to split one!</p></div></div>
+      <div class="inspector-heading">PENDING SETTLEMENTS</div>
+      <div id="summaryContent"><p>Loading settlements…</p></div>
       <div class="trust-note"><div>🔒</div><p><b>Always in control</b><br/>AI proposes expenses. A human must confirm before creating requests.</p></div>
     </aside>
   </div>
+  <dialog id="editSplitDialog" aria-labelledby="editSplitTitle">
+    <form id="editSplitForm" class="modal-content" novalidate>
+      <h2 id="editSplitTitle">Edit split amounts</h2>
+      <p id="editSplitTotal"></p>
+      <div id="editSplitFields"></div>
+      <p id="editSplitBalance" class="split-balance" role="status"></p>
+      <div class="split-actions">
+        <button type="button" class="card-secondary" id="cancelEditSplit">Cancel</button>
+        <button type="submit" class="card-action" id="confirmEditedSplit">Confirm &amp; create requests</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="renameSplitDialog" aria-labelledby="renameSplitTitle">
+    <form id="renameSplitForm" class="modal-content">
+      <h2 id="renameSplitTitle">Rename split</h2>
+      <label class="split-input-row" for="splitTitle">Title</label>
+      <input id="splitTitle" class="split-title-input" type="text" maxlength="100" required>
+      <p id="renameSplitError" role="status"></p>
+      <div class="split-actions">
+        <button type="button" class="card-secondary" id="cancelRenameSplit">Cancel</button>
+        <button type="submit" class="card-action" id="saveSplitTitle">Save title</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="settlementsDialog" aria-labelledby="settlementsTitle">
+    <div class="modal-content">
+      <button type="button" class="close-modal" id="closeSettlements" aria-label="Close settlements">✕</button>
+      <h2 id="settlementsTitle">Pending settlements</h2>
+      <div id="mobileSummaryContent"></div>
+      <div id="settlementDetail" hidden></div>
+    </div>
+  </dialog>
   <dialog id="infoDialog"><div class="modal-content"><button class="close-modal" id="closeInfo" aria-label="Close">✕</button><div class="modal-icon">✦</div><h2>Welcome to SplitMate</h2><p>A mobile-friendly group chat for your PayPal AI Hackathon demonstration. No WhatsApp or Meta account required.</p><ol><li>Sign in with your own password and chat with your group.</li><li>Send <strong>@SplitMate I paid $96 for dinner with Alex and Sarah. Split equally.</strong></li><li>Confirm the proposed split to get a payment card for each person.</li><li>Open a card and pay using a <strong>PayPal Sandbox Personal</strong> test account.</li><li>Return to the chat to see payment status update automatically.</li></ol><div class="modal-warning">PayPal Sandbox transfers test funds to the configured sandbox merchant, not to a real friend. This is a demo, not a P2P payment service.</div><button class="modal-primary" id="gotIt">Got it</button></div></dialog>
   <div class="toast" id="toast" role="status"></div>
   <script defer src="/assets/app.js"></script>
