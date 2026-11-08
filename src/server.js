@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { db, queries } from './db.js';
 import { usd, dollarsToCents } from './split.js';
 import { createOrder, captureOrder, captureIsValid, verifyWebhook } from './paypal.js';
-import { addMessage, getMessages, getThread, listThreads, members, isMember, threadForExpense } from './chat-db.js';
+import { addMessage, expenseView, getMessages, getThread, listThreads, members, isMember, pendingSettlements, threadForExpense } from './chat-db.js';
 import { extractExpense } from './parser.js';
 import { validateParticipants } from './participants.js';
 import { authRoutes, loadSession, requireAuth, requireCsrf, sessionIsCurrent } from './auth.js';
@@ -58,7 +58,7 @@ app.get('/api/config', (_req,res)=>res.json({
 app.get('/api/chats',(req,res)=>res.json({threads:listThreads(req.user.id)}));
 app.get('/api/chats/:thread/messages',(req,res)=>{
   const messages=getMessages(req.params.thread,req.user.id);
-  return messages ? res.json({messages}) : reply(res,404,'Chat not found');
+  return messages ? res.json({messages,settlements:pendingSettlements(req.params.thread, req.user.id)}) : reply(res,404,'Chat not found');
 });
 app.post('/api/chats/:thread/messages',async(req,res)=>{
   const thread=getThread(req.params.thread);
@@ -87,20 +87,45 @@ app.post('/api/chats/:thread/messages',async(req,res)=>{
   }
   res.json({ok:true});
 });
-app.post('/api/expenses/:id/confirm',(req,res)=>{
-  const actor=req.user;
+app.get('/api/expenses/:id',(req,res)=>{
+  const expense=queries.getExpense(req.params.id);
+  const thread=threadForExpense(req.params.id);
+  if(expense?.status!=='confirmed' || !thread || !isMember(thread,req.user.id)) return reply(res,404,'Expense not found');
+  res.json({expense:expenseView(expense,req.user.id)});
+});
+function requireOrganizer(req,res,next) {
   const expense=queries.getExpense(req.params.id);
   const thread=threadForExpense(req.params.id);
   if(!expense || !thread) return reply(res,404,'Expense not found');
-  if(!isMember(thread,actor.id)) return reply(res,403,'You are not a member of this group.');
-  if(expense.organizer_user_id!==actor.id) return reply(res,403,'Only the organizer can confirm the split');
+  if(!isMember(thread,req.user.id)) return reply(res,403,'You are not a member of this group.');
+  if(expense.organizer_user_id!==req.user.id) return reply(res,403,'Only the organizer can manage this split.');
+  req.expense=expense;
+  req.expenseThread=thread;
+  next();
+}
+app.patch('/api/expenses/:id',requireOrganizer,(req,res)=>{
+  const title=typeof req.body?.title==='string' ? req.body.title.trim() : '';
+  if(!title || title.length>100) return reply(res,400,'Enter a title between 1 and 100 characters.');
+  if(!queries.renameExpense(req.expense.id,req.user.id,title)) return reply(res,409,'This split is no longer editable.');
+  return res.json({ok:true});
+});
+app.delete('/api/expenses/:id',requireOrganizer,(req,res)=>{
+  if(req.expense.status!=='deleted' && !queries.deleteExpense(req.expense.id,req.user.id)) {
+    return reply(res,409,'This split has a pending PayPal checkout and cannot be deleted.');
+  }
+  return res.json({ok:true});
+});
+app.post('/api/expenses/:id/confirm',requireOrganizer,(req,res)=>{
+  const {user:actor,expense,expenseThread:thread}=req;
   if(expense.status!=='draft') return reply(res,409,'Already confirmed or cancelled');
   try {
     const shares=db.transaction(()=>{
-      const result=queries.confirm(actor.id,expense.id);
-      if(result) addMessage(thread,'SplitMate','The split is confirmed. Each participant can tap their own card and check out with PayPal Sandbox.','expense_confirmed',expense.id);
+      const result=queries.confirm(actor.id,expense.id,req.body?.amountsCents);
+      if(result) addMessage(thread,'SplitMate',result.length
+        ? 'The split is confirmed. Participants with a balance can check out with PayPal Sandbox.'
+        : 'The split is confirmed. No payment requests are needed.','expense_confirmed',expense.id);
       return result;
-    })();
+    }).immediate();
     if(!shares) return reply(res,409,'Could not confirm');
     return res.json({ok:true,shares:shares.map(formatShare)});
   } catch(err){return reply(res,400,err.message);}
@@ -130,7 +155,9 @@ app.post('/api/pay/:token/order',async(req,res)=>{
     const order=await createOrder(share);
     if(!order.id) throw new Error('PayPal did not return an order ID');
     const won=queries.setOrder(share.id,order.id);
-    return res.json({orderId:won ? order.id : queries.byToken(req.params.token)?.paypal_order_id});
+    const orderId=won ? order.id : queries.byToken(req.params.token)?.paypal_order_id;
+    if(!orderId) return reply(res,409,'This payment request is no longer available.');
+    return res.json({orderId});
   } catch(err){console.error('Request failed');return reply(res,502,'PayPal order failed. Verify Sandbox credentials.');}
 });
 app.post('/api/pay/:token/capture',async(req,res)=>{

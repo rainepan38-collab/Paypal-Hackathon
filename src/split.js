@@ -21,3 +21,13 @@ export function equalSplit(totalCents, participantNames) {
   const remainder = totalCents % participantNames.length;
   return participantNames.map((name, i) => ({ name, amountCents: base + (i < remainder ? 1 : 0) }));
 }
+
+export function validateAllocation(totalCents, participantCount, amounts) {
+  if (!Array.isArray(amounts) || amounts.length !== participantCount ||
+      amounts.some(amount => !Number.isSafeInteger(amount) || amount < 0 || amount > totalCents)) {
+    throw new Error('Enter a valid amount in cents for every participant.');
+  }
+  if (amounts.reduce((sum, amount) => sum + amount, 0) !== totalCents) {
+    throw new Error('The shares must add up to the expense total.');
+  }
+}

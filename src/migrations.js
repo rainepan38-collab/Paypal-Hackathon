@@ -22,9 +22,10 @@ export async function backupDatabase(db, filename) {
 }
 export async function migrateDatabase(db, filename) {
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
-  if (hasTable('schema_migrations') && db.prepare('SELECT 1 FROM schema_migrations WHERE version=1').get()) return null;
+  const hasVersion = version => hasTable('schema_migrations') && db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(version);
+  if (hasVersion(2)) return null;
   const backup = hasTable('expenses') ? await backupDatabase(db, filename) : null;
-  db.transaction(() => {
+  const migrateIdentities = () => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS expenses (
         id TEXT PRIMARY KEY, organizer TEXT NOT NULL, description TEXT NOT NULL,
@@ -99,6 +100,13 @@ export async function migrateDatabase(db, filename) {
     }
     db.prepare("UPDATE chat_messages SET text='Jimmy' || substr(text,4) WHERE sender='SplitMate' AND kind='payment_update' AND text LIKE 'You''s %'").run();
     db.prepare('INSERT INTO schema_migrations(version) VALUES(1)').run();
-  })();
+  };
+  db.transaction(() => {
+    if (!hasVersion(1)) migrateIdentities();
+    if (!hasVersion(2)) {
+      db.exec('ALTER TABLE expenses ADD COLUMN allocation_cents_json TEXT');
+      db.prepare('INSERT INTO schema_migrations(version) VALUES(2)').run();
+    }
+  }).immediate();
   return backup;
 }

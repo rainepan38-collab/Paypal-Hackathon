@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { db, queries, publicUser } from './db.js';
+import { db, draftAmounts, queries, publicUser } from './db.js';
 export function members(threadId) {
   return db.prepare('SELECT u.* FROM group_members m JOIN users u ON u.id=m.user_id WHERE m.thread_id=? ORDER BY u.rowid').all(threadId);
 }
@@ -33,20 +33,34 @@ export function addMessage(threadId, sender, text, kind = 'text', expenseId = nu
 export function getMessages(threadId, viewerId, limit = 120) {
   if (!isMember(threadId, viewerId)) return null;
   const rows = db.prepare(`SELECT * FROM (SELECT rowid sequence,* FROM chat_messages WHERE thread_id=?
+    AND (kind NOT IN ('expense_draft','expense_confirmed')
+      OR NOT EXISTS (SELECT 1 FROM expenses WHERE id=chat_messages.expense_id AND status='deleted'))
     ORDER BY created_ms DESC,rowid DESC LIMIT ?) ORDER BY created_ms ASC,sequence ASC`).all(threadId, limit);
   return rows.map(message => {
     const result = { id:message.id, threadId:message.thread_id, sender:message.sender, senderId:message.sender_user_id,
       text:message.text, kind:message.kind, createdAt:message.created_ms };
     if (message.expense_id) {
       const expense = queries.getExpense(message.expense_id);
-      if (expense) result.expense = {
-        id:expense.id, organizer:expense.organizer, organizerId:expense.organizer_user_id, description:expense.description,
-        totalCents:expense.total_cents, status:expense.status, names:[expense.organizer, ...JSON.parse(expense.owed_names_json)],
-        shares:queries.shares(expense.id).map(share => ({ person:share.person, personId:share.person_user_id, amountCents:share.amount_cents,
-          status:share.status, token: viewerId === share.person_user_id || viewerId === expense.organizer_user_id ? share.token : null }))
-      };
+      if (expense && expense.status !== 'deleted') result.expense = expenseView(expense, viewerId);
     }
     return result;
   });
+}
+export function expenseView(expense, viewerId) {
+  const names = [expense.organizer, ...JSON.parse(expense.owed_names_json)];
+  return {
+    id:expense.id, organizer:expense.organizer, organizerId:expense.organizer_user_id, description:expense.description,
+    totalCents:expense.total_cents, status:expense.status, names, amountsCents:draftAmounts(expense, names),
+    shares:queries.shares(expense.id).map(share => ({ person:share.person, personId:share.person_user_id, amountCents:share.amount_cents,
+      status:share.status, token: viewerId === share.person_user_id || viewerId === expense.organizer_user_id ? share.token : null }))
+  };
+}
+export function pendingSettlements(threadId, viewerId) {
+  return db.prepare(`SELECT e.id AS expenseId, e.description, e.organizer, s.person, s.amount_cents AS amountCents,
+      CASE WHEN s.person_user_id=? THEN 'pay' ELSE 'collect' END AS direction
+    FROM chat_expenses c JOIN expenses e ON e.id=c.expense_id JOIN shares s ON s.expense_id=e.id
+    WHERE c.thread_id=? AND e.status='confirmed' AND s.status='unpaid'
+      AND (s.person_user_id=? OR e.organizer_user_id=?)
+    ORDER BY e.created_at DESC, e.rowid DESC, s.rowid`).all(viewerId, threadId, viewerId, viewerId);
 }
 export function threadForExpense(id) { return db.prepare('SELECT thread_id FROM chat_expenses WHERE expense_id=?').get(id)?.thread_id || null; }
