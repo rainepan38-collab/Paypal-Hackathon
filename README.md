@@ -113,9 +113,3 @@ npm run db:backup
 ```
 
 Stop older application processes before upgrading so old code cannot write name-only identities after migration. Back up before any password reset if you need a full credential rollback. Never copy just a live main SQLite file while ignoring its WAL. Database files, WAL files, backups and `.env` are ignored by Git.
-
-## Deployment and rollback
-
-See [the Railway update guide](docs/RAILWAY.md) for preserving the existing volume, staging a reviewable commit, variables, account setup, production tests and rollback. [The change manifest](docs/CHANGES.md) lists changed files and responsibilities. No deployment is required to run local checks.
-
-SQLite uses one app replica and one mounted persistent volume. This remains a controlled three-account Sandbox MVP; it has no registration, email/SMS OTP, password recovery service, itemized splits, push notifications or production payment compliance workflow.
